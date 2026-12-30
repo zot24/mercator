@@ -7,7 +7,7 @@
 //! ## Public surface
 //!
 //! - [`open`] — opens or creates the DB, applies schema v1, then runs
-//!   the v2..v6 migrations in order as `PRAGMA user_version` requires
+//!   the v2..v7 migrations in order as `PRAGMA user_version` requires
 //!   (FTS5, active set, ahead/behind, local tickets, enrichment tables).
 //!   PRAGMAs: `journal_mode = WAL`, `foreign_keys = ON`.
 //! - [`import_from_json`] — one-shot migration from the legacy
@@ -220,6 +220,18 @@ CREATE TABLE IF NOT EXISTS enrichment_state (
 );
 "#;
 
+const SCHEMA_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS ai_usage (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    month TEXT NOT NULL,
+    subscription TEXT NOT NULL,
+    model TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    cost_micros INTEGER,
+    PRIMARY KEY (project_id, subscription, model)
+);
+"#;
+
 /// Open or create a SQLite database at `path`, apply the schema, and
 /// migrate to the latest version.
 ///
@@ -277,6 +289,12 @@ pub fn open(path: &Path) -> Result<Connection, String> {
             .map_err(|e| format!("apply schema v6: {}", e))?;
         conn.execute_batch("PRAGMA user_version = 6;")
             .map_err(|e| format!("bump user_version to 6: {}", e))?;
+    }
+    if user_version < 7 {
+        conn.execute_batch(SCHEMA_V7)
+            .map_err(|e| format!("apply schema v7: {e}"))?;
+        conn.execute_batch("PRAGMA user_version = 7;")
+            .map_err(|e| format!("bump user_version to 7: {e}"))?;
     }
     Ok(conn)
 }
@@ -1026,7 +1044,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         let names: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
             .unwrap()
@@ -1036,6 +1054,7 @@ mod tests {
             .unwrap();
         for expected in [
             "active_projects",
+            "ai_usage",
             "enrichment_state",
             "github_issues",
             "github_remotes",
@@ -1473,7 +1492,7 @@ mod tests {
         // Later migrations (v3 active_projects, v4 git_ahead, v5
         // local_tickets, v6 enrichment tables) supersede v2 — the FTS
         // table created by the v2 step must still survive.
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='projects_fts'",
@@ -1755,12 +1774,12 @@ mod tests {
 
         // Re-open via the public API — this runs v2 (rebuild FTS), v3
         // (active_projects), v4 (git_ahead/git_behind), v5 (local_tickets)
-        // and v6 (enrichment tables) in sequence, leaving user_version at 6.
+        // v6 (enrichment tables), and v7 (AI usage) in sequence.
         let conn = open(&path).unwrap();
         assert_eq!(
             conn.query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap(),
-            6
+            7
         );
         let hits = search_projects(&conn, "v1").unwrap();
         assert_eq!(hits.len(), 1);
@@ -1954,7 +1973,7 @@ mod tests {
             .unwrap();
         // open() now also runs v4 (git_ahead/git_behind), v5
         // (local_tickets) and v6 (enrichment tables).
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         // Table is present and usable.
         add_active(&conn, "/tmp/x", None).unwrap();
         assert_eq!(count_active(&conn).unwrap(), 1);

@@ -29,6 +29,7 @@
 
 #[cfg(feature = "swarm")]
 mod agent;
+mod ai_usage;
 mod config;
 mod db;
 mod enrichment;
@@ -969,6 +970,16 @@ async fn refresh_survey_api(State(state): State<AppState>) -> Json<serde_json::V
     }))
 }
 
+async fn ai_usage_api(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, axum::http::StatusCode> {
+    let conn = state.db.lock().await;
+    let month = ai_usage::month();
+    let rows =
+        ai_usage::list(&conn, &month).map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({"month": month, "rows": rows})))
+}
+
 /// `GET /api/deployments` — the latest Vercel deployment per project, keyed by
 /// `remoteUrl` so the dashboard can badge each project card with its deploy
 /// state. Populated by the Vercel enrichment provider on survey/refresh.
@@ -1757,7 +1768,7 @@ async fn main() {
                 enrichment::build_enrichments(github_scope, cfg.vercel.token(), cfg.vercel.user());
             if enrichers.is_empty() {
                 eprintln!(
-                    "No enrichment providers configured. Set a GitHub token (--github-token / GITHUB_TOKEN / config.toml [github]) and/or a Vercel token (config.toml [vercel])."
+                    "No enrichment providers configured. Set a GitHub token (--github-token / GITHUB_TOKEN / config.toml [github]) a Vercel token (config.toml [vercel]), or MERCATOR_AI_USAGE."
                 );
                 return;
             }
@@ -2149,6 +2160,7 @@ async fn main() {
                 .route("/api/skills", get(skills_api))
                 .route("/api/issues", get(issues_api))
                 .route("/api/project/issues", get(project_issues_api))
+                .route("/api/ai-usage", get(ai_usage_api))
                 .route("/api/deployments", get(deployments_api))
                 .route("/api/settings", get(settings_api).post(settings_update_api))
                 .route("/api/project/purge", post(purge_project_api))

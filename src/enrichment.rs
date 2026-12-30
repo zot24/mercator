@@ -135,6 +135,7 @@ pub fn record_state(
 /// Enum dispatch over all enrichment providers — the enrichment analogue of
 /// `sources::AnySource`. A new backend adds one variant here plus arms below.
 pub enum AnyEnrichment {
+    AiUsage(crate::ai_usage::AiUsage),
     GithubIssues(crate::github::GithubIssuesEnrichment),
     Vercel(crate::vercel::VercelEnrichment),
 }
@@ -144,6 +145,7 @@ impl AnyEnrichment {
         match self {
             AnyEnrichment::GithubIssues(e) => e.name(),
             AnyEnrichment::Vercel(e) => e.name(),
+            AnyEnrichment::AiUsage(e) => e.name(),
         }
     }
 
@@ -155,6 +157,7 @@ impl AnyEnrichment {
         match self {
             AnyEnrichment::GithubIssues(e) => e.run(db_path, projects).await,
             AnyEnrichment::Vercel(e) => e.run(db_path, projects).await,
+            AnyEnrichment::AiUsage(e) => e.run(db_path, projects).await,
         }
     }
 }
@@ -194,6 +197,11 @@ pub fn build_enrichments(
             token: t.to_string(),
             team: vercel_team.map(str::to_string),
         }));
+    }
+    if let Some(path) = std::env::var_os("MERCATOR_AI_USAGE").filter(|p| !p.is_empty()) {
+        v.push(AnyEnrichment::AiUsage(crate::ai_usage::AiUsage(
+            path.into(),
+        )));
     }
     v
 }

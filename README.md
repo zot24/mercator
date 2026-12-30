@@ -300,7 +300,7 @@ mercator list --active                   # the project list filtered to the acti
 
 ### `mercator enrich`
 
-Attach per-project child data to the projects already in the DB without re-surveying: GitHub issues (the dashboard's KANBAN view and the explorer's ISSUES tab) and the latest Vercel deployment per project (deploy badges). A provider runs only when its token is configured. `survey` and the dashboard's refresh button run the same providers automatically after upserting projects.
+Attach per-project child data to the projects already in the DB without re-surveying: GitHub issues (the dashboard's KANBAN view and the explorer's ISSUES tab) and the latest Vercel deployment per project (deploy badges). Remote providers run only when their tokens are configured. Set `MERCATOR_AI_USAGE` to import a local spending snapshot. `survey` and the dashboard's refresh button run the same providers automatically after upserting projects.
 
 ```bash
 mercator enrich --github-token ghp_xxx                 # issues for every repo the token can push to
@@ -315,6 +315,42 @@ GITHUB_TOKEN=$(gh auth token) mercator enrich          # same via env; Vercel ne
 | `-d, --db <file>` | SQLite DB file (default: `mercator.db`) |
 
 Issues land in `github_issues` / `github_remotes` and deployments in `vercel_deployments`, keyed by the project's git remote; each provider records its last run in `enrichment_state`. Vercel has no CLI flag: set `[vercel] token` (and `user` to a team id for team accounts) in `~/.config/mercator/config.toml`.
+
+#### Monthly AI usage
+
+To compare AI spend across projects, export a local JSON snapshot for the current UTC month. Use the exact project paths returned by `GET /api/map`. For example, if Mercator lists `projects/demo`, run the following from the directory containing your database.
+
+```bash
+umask 077
+cat > usage.json <<JSON
+{"month":"$(date -u +%Y-%m)","rows":[
+  {"path":"projects/demo","subscription":"Team","model":"atlas","tokens":145000,"costMicros":550000},
+  {"path":"projects/demo","subscription":"Lab","model":"mini","tokens":8000,"costMicros":null}
+]}
+JSON
+MERCATOR_AI_USAGE="$PWD/usage.json" mercator enrich
+```
+
+Reload the dashboard, sort by **AI SPEND**, then expand **AI USAGE** in a project preview. Each row represents one project, subscription and model. `tokens` counts input plus output. `costMicros` is estimated USD in millionths of a dollar. Zero means free. If any group lacks a price, the project shows **Unpriced** and sorts after priced projects. The example above includes 153,000 tokens and one unpriced group.
+
+Each import replaces the entire snapshot. A duplicate group, negative amount, unknown path or wrong month leaves the previous snapshot intact. Check the output of `enrich` for errors. Use an empty `rows` array to clear it. The API at `GET /api/ai-usage` returns only the current UTC month. Set the same environment variable for `survey` or `serve --refresh` to import on every scan. Keep the file outside `dist/`. Anyone with dashboard access can see the totals.
+
+Any producer can write this format. If you already use FlashBoard's PostgreSQL usage tracker, [the optional Node.js exporter](examples/export-ai-usage.mjs) reads completed calls with a read-only connection. Copy it to a private directory and create `sources.json` there. Map each workspace once. Use one workspace per project and subscription pair. The example rates are illustrative USD per million input and output tokens.
+
+```json
+[{"workspace":"demo-team","path":"projects/demo","subscription":"Team",
+  "prices":{"atlas":{"input":2.5,"output":10}}}]
+```
+
+With Node.js 22+ and `DATABASE_URL` set in the shell, run these commands in the private directory. Use the resulting file with `mercator enrich` as above.
+
+```bash
+umask 077
+npm install @flash_board/ai-sdk@0.1.0 'ai@^7.1.23' pg
+node export-ai-usage.mjs sources.json > usage.tmp && mv usage.tmp usage.json
+```
+
+This small-project example reads the mapped workspaces' history, filters by UTC month and applies flat rates. It does not reconcile missing events, cached-token discounts or price changes. Only aggregate rows go to Mercator. No database credentials or prompts go into the snapshot.
 
 ### `mercator readme`
 

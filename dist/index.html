@@ -705,6 +705,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
                 <button onclick="closePreview()" class="material-symbols-outlined text-on-surface-variant hover:text-on-surface text-[20px]">close</button>
             </div>
         </div>
+        <details hidden id="preview-usage" class="mono text-[11px] px-4 py-2 border-b border-outline-variant max-h-40 overflow-auto text-on-surface-variant"></details>
         <div class="flex flex-1 min-h-0">
             <!-- Projects pane -->
             <div class="w-56 border-r border-outline-variant bg-surface-dim flex flex-col flex-shrink-0">
@@ -904,6 +905,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
         document.getElementById('preview-content').innerHTML = '';
         document.getElementById('preview-file-meta').textContent = '—';
         renderPreviewBanner(p);
+        renderUsage(p);
         renderPreviewProjectList();
         loadProjectIssuesCount(p);
 
@@ -1824,6 +1826,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
             case 'name-asc': return s.sort((a, b) => a.name.localeCompare(b.name));
             case 'name-desc': return s.sort((a, b) => b.name.localeCompare(a.name));
             case 'date-desc': return s.sort((a, b) => (b.lastModified || '').localeCompare(a.lastModified || ''));
+            case 'spend-desc': return s.sort(compareSpend);
             case 'date-asc': return s.sort((a, b) => (a.lastModified || '').localeCompare(b.lastModified || ''));
             default: return s;
         }
@@ -1870,6 +1873,62 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
         const title = `Vercel deploy: ${d.state}${d.target ? ' (' + d.target + ')' : ''}`;
         return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="px-1 border ${cls} cursor-pointer" title="${escapeHtml(title)}">▲ ${escapeHtml(d.state)}</a>`;
     }
+    const usageByPath = new Map();
+    const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+    const spend = micros => micros == null ? 'Unpriced' : '≈ ' + usd.format(micros / 1e6);
+
+    function compareSpend(a, b) {
+        const amount = p => usageByPath.get(p.path)?.cost ?? -1;
+        return amount(b) - amount(a) || a.name.localeCompare(b.name);
+    }
+
+    function usageTag(p) {
+        const total = usageByPath.get(p.path);
+        if (!total) return '';
+        return '<span class="px-1 border border-primary/30 text-primary" title="Monthly AI spend (UTC)">AI ' +
+            spend(total.cost) + '</span>';
+    }
+
+    function renderUsage(p) {
+        const panel = document.getElementById('preview-usage');
+        const total = usageByPath.get(p.path);
+        panel.hidden = !total;
+        panel.replaceChildren();
+        if (!total) return;
+        const summary = document.createElement('summary');
+        summary.className = 'cursor-pointer text-primary';
+        summary.textContent = 'AI USAGE · ' + total.month + ' UTC · ' +
+            total.tokens.toLocaleString() + ' tokens · ' + spend(total.cost);
+        panel.append(summary);
+        for (const row of total.rows) {
+            const line = document.createElement('div');
+            line.className = 'mt-1 break-words';
+            line.textContent = [row.subscription, row.model, row.tokens.toLocaleString() + ' tokens',
+                spend(row.costMicros)].join(' · ');
+            panel.append(line);
+        }
+    }
+
+    async function loadUsage() {
+        try {
+            const res = await fetch('/api/ai-usage');
+            if (!res.ok) return;
+            const { rows, month } = await res.json();
+            for (const row of rows) {
+                const total = usageByPath.get(row.path) || { month, tokens: 0, cost: 0, rows: [] };
+                total.rows.push(row);
+                total.tokens += row.tokens;
+                // A partially priced project cannot be ranked using a subtotal.
+                total.cost = row.costMicros == null || total.cost == null ? null : total.cost + row.costMicros;
+                usageByPath.set(row.path, total);
+            }
+            if (!usageByPath.size) return;
+            document.getElementById('sort').add(new Option('AI SPEND ↓', 'spend-desc'));
+            if (previewProject) renderUsage(previewProject);
+            if (currentView === 'list' || currentView === 'blocks') renderProjects();
+        } catch (e) { /* Optional enrichment. Keep the map usable without it. */ }
+    }
+
     async function loadDeployments() {
         try {
             const res = await fetch('/api/deployments');
@@ -1989,6 +2048,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
                                 <div class="flex gap-1 flex-wrap">
                                     <span class="px-1 border border-outline-variant ${tc}">${p.project_type}</span>
                                     ${deployTagHtml(p)}
+                                    ${usageTag(p)}
                                     ${agentTag}
                                     ${techTags}
                                     ${catTags}
@@ -2211,6 +2271,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
                 <div class="flex items-center gap-1 mono text-[9px] flex-wrap">
                     <span class="px-1 border border-outline-variant ${tc}">${p.project_type}</span>
                     ${deployTagHtml(p)}
+                    ${usageTag(p)}
                     ${tech}
                     ${cats}
                     ${isDirty ? '<span class="px-1 border border-error/30 text-error">DIRTY</span>' : ''}
@@ -2459,6 +2520,7 @@ user = "team_xxxxx"    # optional teamId for team-scoped accounts
             updateCounts();
             renderProjects();
             loadDeployments();
+            loadUsage();
         })
         .catch(() => {
             document.getElementById('map').innerHTML = '<div class="text-center py-16 mono text-sm text-on-surface-variant">ERROR: RUN "mercator survey" FIRST</div>';
